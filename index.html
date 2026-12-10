@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="css/index.css">
+
+  <title>BGRestore</title>
+
+  <script src="p5.min.js"></script>
+  <script src="jszip.min.js"></script>
+
+  <style>
+    body {
+      margin: 0;
+      font-family: sans-serif;
+      background: #f0f0f0;
+      text-align: center;
+      font-size: 20px;
+      padding-bottom: 140px; /* Platz für die Buttons */
+    }
+
+    #okButton, #zipButton {
+      z-index: 10; /* Buttons über dem Canvas */
+    }
+
+    .controls {
+      margin: 15px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    #fileInput {
+      font-size: 20px;
+    }
+
+    .color-picker-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 20px;
+    }
+
+    #colorInput {
+      width: 60px;
+      height: 40px;
+      border: none;
+      background: none;
+      cursor: pointer;
+    }
+
+    #okButton, #zipButton {
+      position: fixed;
+      bottom: 80px;
+      padding: 16px 28px;
+      font-size: 24px;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+
+    #okButton {
+      right: 40px;
+      background: #0078d7;
+    }
+
+    #zipButton {
+      right: 180px;
+      background: #444;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>BGRestore</h1>
+  <p>Bilder auswählen<br>
+  - Transparente Bereiche werden gefüllt -<br>
+  Ersatzfarbe wählen<br>
+  OK oder ZIP-Download</p>
+
+
+  <img src="bgrestore.jpg" style="width: 100%; height: auto; max-width: 400px;">
+
+  
+  
+  <div class="controls">
+    <input id="fileInput" type="file" accept="image/*" multiple>
+    
+    <div class="color-picker-wrap">
+      <label for="colorInput">Hintergrundfarbe:</label>
+      <input id="colorInput" type="color" value="#ffffff">
+    </div>
+  </div>
+
+  <script>
+    let imgs = [];
+    let fileInfos = [];
+    let fillColorHex = "#ffffff";
+    let previewImg = null;
+    let startImg;
+
+    document.getElementById('fileInput').addEventListener('change', handleFiles);
+    document.getElementById('colorInput').addEventListener('input', handleColorChange);
+
+    function handleFiles(evt) {
+      imgs = [];
+      fileInfos = [];
+      previewImg = null;
+
+      let files = evt.target.files;
+      if (files.length === 0) return;
+
+      for (let i = 0; i < files.length; i++) {
+        let f = files[i];
+        let url = URL.createObjectURL(f);
+        fileInfos.push(f.name); // Originalname merken
+
+        // Sobald das erste Bild geladen ist, Vorschau generieren
+        imgs.push(loadImage(url, (loadedImg) => {
+          if (i === 0) {
+            previewImg = fillBackground(loadedImg, fillColorHex);
+          }
+        }));
+      }
+    }
+
+    function handleColorChange(evt) {
+      fillColorHex = evt.target.value;
+      if (imgs.length > 0 && imgs[0].width > 0) {
+        previewImg = fillBackground(imgs[0], fillColorHex);
+      }
+    }
+
+    function setup() {
+      createCanvas(windowWidth, windowHeight - 460);
+      imageMode(CENTER);
+
+      let okButton = createButton('OK');
+      okButton.id('okButton');
+      okButton.mousePressed(saveAll);
+
+      let zipButton = createButton('ZIP');
+      zipButton.id('zipButton');
+      zipButton.mousePressed(saveAsZip);
+    }
+
+    function windowResized() {
+      resizeCanvas(windowWidth, windowHeight - 460);
+    }
+
+    function draw() {
+      background(220);
+
+      if (imgs.length === 0) {
+        if (startImg && startImg.width > 0) {
+          let s = fitImageToCanvas(startImg);
+          image(startImg, width / 2, height / 2, s.w, s.h);
+        }
+        return;
+      }
+
+      let imgToShow = previewImg || imgs[0];
+      if (imgToShow && imgToShow.width > 0) {
+        let s = fitImageToCanvas(imgToShow);
+        image(imgToShow, width / 2, height / 2, s.w, s.h);
+      }
+
+      fill(0);
+      textSize(24);
+      textAlign(CENTER);
+      text("Gewählte Farbe: " + fillColorHex.toUpperCase() + " (" + imgs.length + " Bild/er)", width / 2, 35);
+    }
+
+    function preload() {
+      // Optionales Startbild wie im Original (fällt sauber zurück, falls nicht vorhanden)
+      startImg = loadImage("remove.jpg", () => {}, () => { startImg = null; });
+    }
+
+    function fitImageToCanvas(img) {
+      let scale = min(width / img.width, height / img.height);
+      let w = img.width * scale;
+      let h = img.height * scale;
+      return { w, h };
+    }
+
+    /* -----------------------------
+       TRANSPARENZ ERSETZEN
+       (mit sauberem Alpha-Blending)
+    ------------------------------ */
+    function fillBackground(img, hexColor) {
+      let c = color(hexColor);
+      let bgR = red(c);
+      let bgG = green(c);
+      let bgB = blue(c);
+
+      let result = createImage(img.width, img.height);
+      img.loadPixels();
+      result.loadPixels();
+
+      for (let i = 0; i < img.pixels.length; i += 4) {
+        let r = img.pixels[i];
+        let g = img.pixels[i + 1];
+        let b = img.pixels[i + 2];
+        let a = img.pixels[i + 3] / 255.0; // Alpha von 0.0 bis 1.0
+
+        // Vordergrund und gewählte Hintergrundfarbe mischen
+        result.pixels[i]     = r * a + bgR * (1 - a);
+        result.pixels[i + 1] = g * a + bgG * (1 - a);
+        result.pixels[i + 2] = b * a + bgB * (1 - a);
+        result.pixels[i + 3] = 255; // Komplett deckend
+      }
+
+      result.updatePixels();
+      return result;
+    }
+
+    /* -----------------------------
+       EINZELBILDER SPEICHERN
+       (seriell, Browser blockiert nicht)
+    ------------------------------ */
+    function saveAll() {
+      if (imgs.length === 0) return;
+
+      let i = 0;
+
+      function saveNext() {
+        if (i >= imgs.length) return;
+
+        let out = fillBackground(imgs[i], fillColorHex);
+
+        let original = fileInfos[i];
+        let dot = original.lastIndexOf(".");
+        let base = dot > -1 ? original.substring(0, dot) : original;
+
+        out.save(base + "_filled.png");
+
+        i++;
+        setTimeout(saveNext, 150);
+      }
+
+      saveNext();
+    }
+
+    /* -----------------------------
+       ZIP-DOWNLOAD
+    ------------------------------ */
+    function saveAsZip() {
+      if (imgs.length === 0) return;
+
+      let zip = new JSZip();
+      let folder = zip.folder("filled_images");
+
+      let pending = imgs.length;
+
+      for (let i = 0; i < imgs.length; i++) {
+        let out = fillBackground(imgs[i], fillColorHex);
+
+        let original = fileInfos[i];
+        let dot = original.lastIndexOf(".");
+        let base = dot > -1 ? original.substring(0, dot) : original;
+
+        out.loadPixels();
+        let pngData = out.canvas.toDataURL("image/png").split(",")[1];
+
+        folder.file(base + "_filled.png", pngData, { base64: true });
+
+        pending--;
+        if (pending === 0) {
+          zip.generateAsync({ type: "blob" }).then(function(content) {
+            let a = document.createElement("a");
+            a.href = URL.createObjectURL(content);
+            a.download = "filled_images.zip";
+            a.click();
+          });
+        }
+      }
+    }
+  </script>
+
+</body>
+</html>
